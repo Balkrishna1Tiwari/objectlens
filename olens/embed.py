@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 
 import numpy as np
+import torch
 from PIL import Image
 
 from .config import SETTINGS
@@ -27,13 +28,11 @@ _processor = None
 def _load():
     global _model, _processor
     if _model is None:
-        import torch
         from transformers import CLIPModel, CLIPProcessor
 
         log.info("loading %s", SETTINGS.clip_model)
         _model = CLIPModel.from_pretrained(SETTINGS.clip_model).eval().to(SETTINGS.device)
         _processor = CLIPProcessor.from_pretrained(SETTINGS.clip_model)
-        torch.set_grad_enabled(False)
     return _model, _processor
 
 
@@ -86,8 +85,16 @@ def _normalise(matrix: np.ndarray) -> np.ndarray:
     return np.ascontiguousarray(matrix / norms, dtype=np.float32)
 
 
+@torch.inference_mode()
 def embed_images(images: list[Image.Image], batch_size: int = 16) -> np.ndarray:
-    """Unit-normalised image embeddings, so a FAISS inner product is a cosine."""
+    """Unit-normalised image embeddings, so a FAISS inner product is a cosine.
+
+    The no-grad context is a decorator rather than a global set at load time.
+    torch.set_grad_enabled is thread-local, and FastAPI runs handlers in a
+    worker threadpool, so a flag set on the loading thread does not apply to
+    the thread serving the request - the tensor still requires grad and
+    .numpy() raises. It worked in scripts and failed only once served.
+    """
     if not images:
         return np.zeros((0, dimension()), dtype=np.float32)
     model, processor = _load()
@@ -99,6 +106,7 @@ def embed_images(images: list[Image.Image], batch_size: int = 16) -> np.ndarray:
     return _normalise(np.concatenate(vectors, axis=0))
 
 
+@torch.inference_mode()
 def embed_text(queries: list[str]) -> np.ndarray:
     """Text embeddings, prompt-wrapped.
 

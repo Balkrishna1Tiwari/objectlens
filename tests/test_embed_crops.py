@@ -41,3 +41,18 @@ def test_degenerate_box_does_not_crash():
     image = np.zeros((480, 640, 3), dtype=np.uint8)
     patches, kept = crops(image, [_detection((300, 300, 300, 300))])
     assert patches == [] and kept == []
+
+
+def test_embeddings_work_from_a_worker_thread():
+    """Regression: torch.set_grad_enabled is thread-local, so a no-grad flag
+    set when the model loaded did not apply to FastAPI's threadpool and
+    .numpy() raised 'Tensor that requires grad'. Scripts passed; serving 500'd.
+    """
+    import concurrent.futures
+
+    from olens.embed import embed_text
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        vectors = pool.submit(embed_text, ["a red truck"]).result()
+    assert vectors.shape[0] == 1
+    assert abs(float((vectors[0] ** 2).sum()) - 1.0) < 1e-4
