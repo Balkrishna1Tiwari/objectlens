@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Objectlens</title>
+<style>
+  :root{--bg:#0f1115;--panel:#171a21;--line:#252a34;--text:#e6e8ec;--muted:#9aa3b2;
+    --accent:#7aa2f7;--mono:ui-monospace,SFMono-Regular,Menlo,monospace}
+  @media (prefers-color-scheme:light){:root:not([data-theme="dark"]){
+    --bg:#f7f8fa;--panel:#fff;--line:#e3e6eb;--text:#1a1d23;--muted:#5f6878;--accent:#2f5fd0}}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+  .wrap{max-width:1000px;margin:0 auto;padding:32px 16px 80px}
+  h1{font-size:22px;margin:0 0 4px}
+  .sub{color:var(--muted);font-size:13.5px;margin:0 0 24px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:16px}
+  h2{font-size:12px;text-transform:uppercase;letter-spacing:.07em;color:var(--muted);margin:0 0 12px;font-weight:600}
+  input[type=text]{width:100%;background:transparent;color:var(--text);border:1px solid var(--line);
+    border-radius:8px;padding:10px 12px;font:inherit}
+  input:focus{outline:none;border-color:var(--accent)}
+  .row{display:flex;gap:10px;align-items:center;margin-top:12px;flex-wrap:wrap}
+  button{background:var(--accent);color:#fff;border:0;border-radius:8px;padding:9px 18px;font:600 14px inherit;cursor:pointer}
+  button:disabled{opacity:.5;cursor:default}
+  .chip{background:transparent;color:var(--muted);border:1px solid var(--line);border-radius:999px;
+    padding:5px 11px;font-size:12.5px;cursor:pointer}
+  .chip:hover{border-color:var(--accent);color:var(--accent)}
+  .chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px}
+  .results{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}
+  .hit{border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--bg);cursor:pointer}
+  .hit img{width:100%;height:120px;object-fit:cover;display:block;background:#222}
+  .hit .m{padding:7px 9px;font:12px var(--mono);color:var(--muted);line-height:1.45}
+  .hit .s{color:var(--accent);font-weight:600}
+  .hit.sel{border-color:var(--accent)}
+  #full{width:100%;border-radius:8px;display:block}
+  .meta{color:var(--muted);font-size:12.5px;font-family:var(--mono)}
+  .hide{display:none}
+  footer{color:var(--muted);font-size:12px;margin-top:26px;text-align:center}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Objectlens</h1>
+  <p class="sub">Search a photo collection by describing an object. YOLO proposes the regions; CLIP decides what matches, so the vocabulary is open &mdash; try something no COCO class covers.</p>
+
+  <div class="card">
+    <input type="text" id="q" placeholder="something you drink from">
+    <div class="row">
+      <button id="go">Search</button>
+      <span class="meta" id="status"></span>
+    </div>
+    <div class="chips" id="chips"></div>
+  </div>
+
+  <div class="card hide" id="viewcard">
+    <h2>Selected image</h2>
+    <img id="full" alt="selected result with boxes drawn">
+    <div class="row"><span class="meta" id="viewmeta"></span></div>
+  </div>
+
+  <div class="card hide" id="resultcard">
+    <h2 id="rhead">Results</h2>
+    <div class="results" id="results"></div>
+  </div>
+
+  <footer><span id="foot"></span></footer>
+</div>
+<script>
+const SAMPLES = ["something you drink from","a person wearing a red shirt","a cat lying down",
+  "a person skiing in the snow","a laptop computer","fresh fruit","a plate of food","a city street"];
+const el = id => document.getElementById(id);
+let last = [];
+
+function chips(){
+  el('chips').innerHTML='';
+  SAMPLES.forEach(s=>{const b=document.createElement('button');b.className='chip';b.textContent=s;
+    b.onclick=()=>{el('q').value=s;run();};el('chips').appendChild(b);});
+}
+
+async function boot(){
+  try{
+    const h = await (await fetch('/api/health')).json();
+    el('foot').textContent = `${h.objects} objects from ${h.images} images - `
+      + `CLIP ${h.embedding_dimension}-d (${h.clip_model}) - detector backend ${h.detector_backend}`;
+  }catch(e){ el('foot').textContent='backend unreachable'; }
+}
+
+async function run(){
+  const query = el('q').value.trim();
+  if(query.length<2) return;
+  el('go').disabled=true; el('status').textContent='searching...';
+  try{
+    const res = await fetch('/api/search',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({query,k:12})});
+    if(!res.ok) throw new Error((await res.json()).detail||res.statusText);
+    render(await res.json());
+    el('status').textContent='';
+  }catch(err){ el('status').textContent=String(err.message||err); }
+  finally{ el('go').disabled=false; }
+}
+
+function render(d){
+  last = d.results;
+  el('resultcard').classList.remove('hide');
+  el('rhead').textContent = `Results - ${d.results.length} of ${d.indexed_objects} objects, ${d.ms} ms`;
+  el('results').innerHTML = d.results.map((r,i)=>`
+    <div class="hit" data-i="${i}">
+      <img src="/api/crop/${r.object_id}" loading="lazy" alt="${r.detector_class}">
+      <div class="m"><span class="s">${r.similarity.toFixed(3)}</span> cosine<br>
+        detector: ${r.detector_class}<br>${r.image}</div>
+    </div>`).join('');
+  [...document.querySelectorAll('.hit')].forEach(node=>{
+    node.onclick = () => show(parseInt(node.dataset.i,10));
+  });
+  if(d.results.length) show(0);
+}
+
+function show(i){
+  const hit = last[i];
+  if(!hit) return;
+  [...document.querySelectorAll('.hit')].forEach((n,j)=>n.classList.toggle('sel', j===i));
+  const same = last.filter(r=>r.image===hit.image);
+  const ordered = [hit, ...same.filter(r=>r.object_id!==hit.object_id)];
+  const boxes = ordered.map(r=>r.box.join(',')).join(';');
+  el('viewcard').classList.remove('hide');
+  el('full').src = `/api/image/${encodeURIComponent(hit.image)}?boxes=${boxes}&highlight=1`;
+  el('viewmeta').textContent =
+    `${hit.image} - best match ${hit.similarity.toFixed(4)} cosine, detector called it "${hit.detector_class}"`
+    + (same.length>1 ? ` - ${same.length-1} other match(es) in this image dimmed` : '');
+}
+
+el('go').onclick = run;
+el('q').addEventListener('keydown', e => { if(e.key==='Enter') run(); });
+chips(); boot();
+</script>
+</body>
+</html>

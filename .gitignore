@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+data/images/
+data/index/
+weights/
+reports/benchmark.json
+.pytest_cache/
+*.onnx
+*.pt
